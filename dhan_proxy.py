@@ -68,8 +68,25 @@ def _brevo_on():
     return bool(BREVO["key"] and BREVO["from"])
 
 
+GAS = {"url": os.getenv("GAS_MAIL_URL", "").strip(), "key": os.getenv("GAS_MAIL_KEY", "").strip()}
+
+
+def _gas_on():
+    return bool(GAS["url"].startswith("https://") and GAS["key"])
+
+
 def _deliver(to, subject, body):
-    """One e-mail. Brevo HTTPS API when BREVO_API_KEY is set (works on hosts that block SMTP), else Gmail SMTP."""
+    """One e-mail. Google Apps Script relay (Gmail over HTTPS), or Brevo HTTPS API, else Gmail SMTP."""
+    if _gas_on():
+        req = Request(GAS["url"], method="POST", data=json.dumps({"key": GAS["key"], "to": to, "subject": str(subject)[:150], "body": str(body)[:20000]}).encode(),
+                      headers={"Content-Type": "text/plain;charset=utf-8"})
+        try:
+            out = urlopen(req, timeout=40).read().decode("utf8", "ignore")
+        except HTTPError as e:
+            raise RuntimeError("Google mail relay error %s" % e.code)
+        if '"ok":true' not in out.replace(" ", ""):
+            raise RuntimeError("Google mail relay: " + out[:160])
+        return
     if _brevo_on():
         req = Request(os.getenv("BREVO_URL", "https://api.brevo.com/v3/smtp/email"), method="POST",
                                      data=json.dumps({"sender": {"name": "NSE Scanner", "email": BREVO["from"]}, "to": [{"email": to}],
@@ -91,7 +108,9 @@ def _deliver(to, subject, body):
 def mail_selftest():
     """Start-up check of the mail settings, printed in the console (never prints the key)."""
     print("--- OTP mail check ---")
-    if _brevo_on():
+    if _gas_on():
+        print("Google Apps Script mail relay is set. OTP mails go from your Google account over HTTPS (works on Render).")
+    elif _brevo_on():
         print("Brevo key loaded: %d characters (a real key is ~70-90)  |  sender: %s" % (len(BREVO["key"]), BREVO["from"]))
         if not BREVO["key"].startswith("xkeysib-"):
             print("!! BREVO_API_KEY does not start with 'xkeysib-' - copy the whole key again (use Notepad Ctrl+V).")
@@ -124,7 +143,7 @@ def mail_selftest():
 
 
 def mail_ok():
-    return _brevo_on() or bool(MAIL["user"] and MAIL["pw"] and (MAIL["to"] or MAIL["user"]))
+    return _gas_on() or _brevo_on() or bool(MAIL["user"] and MAIL["pw"] and (MAIL["to"] or MAIL["user"]))
 
 
 def send_mail(subject, body):
@@ -535,7 +554,7 @@ def _fail_add(key):
 
 def mail_to(to, subject, body):
     """OTP / notification mail through the configured Gmail account. Returns False if mail is not configured."""
-    if not (_brevo_on() or (MAIL["user"] and MAIL["pw"])):
+    if not (_gas_on() or _brevo_on() or (MAIL["user"] and MAIL["pw"])):
         return False
     now = time.time()
     _otp_sent[:] = [t for t in _otp_sent if now - t < 3600]
@@ -784,8 +803,8 @@ def dhan_shared_load():
 def admin_api(path, j, me):
     d = db()
     if path == "/admin/mail":
-        via = "Brevo API" if _brevo_on() else ("Gmail SMTP" if (MAIL["user"] and MAIL["pw"]) else "none")
-        out = {"via": via, "from": BREVO["from"] if _brevo_on() else MAIL["user"], "ok": None, "error": ""}
+        via = "Google (Apps Script)" if _gas_on() else "Brevo API" if _brevo_on() else ("Gmail SMTP" if (MAIL["user"] and MAIL["pw"]) else "none")
+        out = {"via": via, "from": "your Google account" if _gas_on() else BREVO["from"] if _brevo_on() else MAIL["user"], "ok": None, "error": ""}
         if j.get("test"):
             to = str(j.get("to") or me["email"]).strip()
             try:
@@ -1169,7 +1188,7 @@ if __name__ == "__main__":
         print("NOTE: OTP mail is NOT configured (set BREVO_API_KEY + MAIL_FROM in settings.env). Codes are printed in THIS window and shown in the Admin panel (Unverified tab).")
     threading.Thread(target=mail_selftest, daemon=True).start()
     if mail_ok():
-        print("E-mail ON via", "Brevo API" if _brevo_on() else "Gmail SMTP", "->", MAIL["to"] or MAIL["user"] or BREVO["from"])
+        print("E-mail ON via", "Google Apps Script" if _gas_on() else "Brevo API" if _brevo_on() else "Gmail SMTP", "->", MAIL["to"] or MAIL["user"] or BREVO["from"])
     if EMBED and not os.getenv("APP_FILE"):
         print("App: built-in copy (no separate nse-scanner.html needed)")
     else:
